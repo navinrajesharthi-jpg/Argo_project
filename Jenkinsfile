@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -16,22 +17,17 @@ pipeline {
             }
         }
 
-        stage('Workspace') {
-            steps {
-                sh '''
-                    echo "Current workspace:"
-                    pwd
-                    ls -la
-                '''
-            }
-        }
-
-        stage('Validate Source') {
+        stage('Workspace Validation') {
             steps {
                 sh '''
                     set -e
+                    echo "Current workspace:"
+                    pwd
+                    ls -la
+
                     test -f index.html
                     test -f Dockerfile
+
                     echo "Source validation successful"
                 '''
             }
@@ -43,11 +39,48 @@ pipeline {
             }
         }
 
+        stage('SonarQube Analysis') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+
+                    withSonarQubeEnv('SonarQube') {
+                        sh """
+                            ${scannerHome}/bin/sonar-scanner
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Trivy Filesystem Scan') {
+            steps {
+                sh '''
+                    trivy fs \
+                    --scanners vuln,misconfig,secret \
+                    --severity HIGH,CRITICAL \
+                    --exit-code 0 \
+                    .
+                '''
+            }
+        }
+
         stage('Build Docker Image') {
             steps {
                 sh '''
                     docker build \
                     -t ${IMAGE_NAME}:${BUILD_NUMBER} .
+                '''
+            }
+        }
+
+        stage('Trivy Image Scan') {
+            steps {
+                sh '''
+                    trivy image \
+                    --severity HIGH,CRITICAL \
+                    --exit-code 0 \
+                    ${IMAGE_NAME}:${BUILD_NUMBER}
                 '''
             }
         }
@@ -83,11 +116,11 @@ pipeline {
 
     post {
         success {
-            echo 'SUCCESS: Jenkins CI pipeline completed!'
+            echo 'SUCCESS: DevSecOps CI pipeline completed!'
         }
 
         failure {
-            echo 'FAILURE: Check Jenkins console output.'
+            echo 'FAILURE: Check Jenkins Console Output.'
         }
 
         always {
@@ -95,3 +128,4 @@ pipeline {
         }
     }
 }
+
