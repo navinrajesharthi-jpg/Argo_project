@@ -1,4 +1,4 @@
-
+```groovy
 pipeline {
     agent any
 
@@ -13,6 +13,7 @@ pipeline {
 
     stages {
 
+        // 1. Checkout Source Code
         stage('Checkout') {
             steps {
                 echo 'Checking out source code'
@@ -20,6 +21,7 @@ pipeline {
             }
         }
 
+        // 2. Workspace
         stage('Workspace') {
             steps {
                 sh '''
@@ -30,24 +32,27 @@ pipeline {
             }
         }
 
+        // 3. Validate Source
         stage('Validate Source') {
             steps {
                 sh '''
                     set -e
                     test -f index.html
                     test -f Dockerfile
+                    test -f sonar-project.properties
                     echo "Source validation successful"
                 '''
             }
         }
 
+        // 4. Docker Version
         stage('Docker Version') {
             steps {
                 sh 'docker --version'
             }
         }
 
-        // SonarQube Code Analysis
+        // 5. SonarQube Code Analysis
         stage('SonarQube Analysis') {
             steps {
                 script {
@@ -62,30 +67,46 @@ pipeline {
             }
         }
 
-        // Trivy Filesystem Scan
+        // 6. SonarQube Quality Gate
+        stage('SonarQube Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    script {
+                        def qualityGate = waitForQualityGate()
+                        if (qualityGate.status != 'OK') {
+                            error "SonarQube Quality Gate failed: ${qualityGate.status}"
+                        }
+                        echo "SonarQube Quality Gate passed!"
+                    }
+                }
+            }
+        }
+
+        // 7. Trivy Filesystem Scan
         stage('Trivy Filesystem Scan') {
             steps {
                 sh '''
                     trivy fs \
                     --scanners vuln,misconfig,secret \
                     --severity HIGH,CRITICAL \
-                    --exit-code 0 \
+                    --exit-code 1 \
                     .
                 '''
             }
         }
 
-        // Build Docker Image
+        // 8. Build Docker Image
         stage('Build Docker Image') {
             steps {
                 sh '''
                     docker build \
-                    -t ${IMAGE_NAME}:${BUILD_NUMBER} .
+                    -t ${IMAGE_NAME}:${BUILD_NUMBER} \
+                    -t ${IMAGE_NAME}:latest .
                 '''
             }
         }
 
-        // Test Docker Image
+        // 9. Test Docker Image
         stage('Test Docker Image') {
             steps {
                 sh '''
@@ -114,19 +135,33 @@ pipeline {
             }
         }
 
-        // Trivy Docker Image Scan
+        // 10. Trivy Docker Image Scan
         stage('Trivy Image Scan') {
             steps {
                 sh '''
                     trivy image \
                     --severity HIGH,CRITICAL \
-                    --exit-code 0 \
+                    --exit-code 1 \
                     ${IMAGE_NAME}:${BUILD_NUMBER}
                 '''
             }
         }
 
-        // Push Docker Image to AWS ECR
+        // 11. Get Git Commit ID
+        stage('Get Git Commit ID') {
+            steps {
+                script {
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Git Commit ID: ${env.GIT_COMMIT_SHORT}"
+                }
+            }
+        }
+
+        // 12. Push Docker Image to AWS ECR
         stage('Push Docker Image to ECR') {
             steps {
                 sh '''#!/usr/bin/env bash
@@ -152,30 +187,39 @@ pipeline {
                         "${IMAGE_NAME}:${BUILD_NUMBER}" \
                         "${ECR_URI}:${BUILD_NUMBER}"
 
-                    echo "Pushing Docker image to ECR..."
+                    docker tag \
+                        "${IMAGE_NAME}:${BUILD_NUMBER}" \
+                        "${ECR_URI}:${GIT_COMMIT_SHORT}"
+
+                    echo "Pushing Docker images..."
 
                     docker push "${ECR_URI}:${BUILD_NUMBER}"
+                    docker push "${ECR_URI}:${GIT_COMMIT_SHORT}"
 
                     echo "Docker image successfully pushed to ECR"
+
+                    echo "ECR Image: ${ECR_URI}:${BUILD_NUMBER}"
                 '''
             }
         }
     }
 
     post {
+
         success {
             echo 'SUCCESS: Jenkins DevSecOps CI pipeline completed!'
         }
 
         failure {
-            echo 'FAILURE: Check Jenkins console output.'
+            echo 'FAILURE: Check Jenkins Console Output.'
         }
 
         always {
             sh '''
                 docker rm -f jenkins-ci-test || true
             '''
+            echo 'Pipeline cleanup completed.'
         }
     }
 }
-
+```
